@@ -2,6 +2,7 @@
 .venv/
 bandit-report.json
 .DS_Store
+.idea
 
 # local files
 site/*

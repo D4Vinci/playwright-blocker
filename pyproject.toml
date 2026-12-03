@@ -28,6 +28,13 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.urls]
+Homepage = "https://github.com/D4Vinci/playwright-blocker"
+Repository = "https://github.com/D4Vinci/playwright-blocker"
+"Bug Tracker" = "https://github.com/D4Vinci/playwright-blocker/issues"
+"Discord" = "https://discord.gg/EMgGbDceNQ"
+"Release Notes" = "https://github.com/D4Vinci/playwright-blocker/releases"
+
 [project.optional-dependencies]
 test = [
     "pytest>=8,<9",
