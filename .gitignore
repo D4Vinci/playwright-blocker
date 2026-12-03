@@ -1,3 +1,20 @@
+*.py[cod]
+.venv/
+bandit-report.json
+.DS_Store
+
+# local files
+site/*
+local_tests/*
+.mcpregistry_*
+
+# AI related files
+.claude/*
+CLAUDE.md
+tasks/*
+/tasks
+
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

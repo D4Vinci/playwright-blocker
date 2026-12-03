@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, dev]
+    paths-ignore: ['**/*.md']
+  pull_request:
+    branches: [main, dev]
+    paths-ignore: ['**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    timeout-minutes: 60
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: '3.10'
+            toxenv: py310
+          - python-version: '3.11'
+            toxenv: py311
+          - python-version: '3.12'
+            toxenv: py312
+          - python-version: '3.13'
+            toxenv: py313
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            tox.ini
+      - name: Install test tools
+        run: python -m pip install '.[test]' tox
+      - name: Restore browsers
+        id: browsers
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: browsers-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+      - name: Install browsers
+        run: |
+          python -m playwright install chromium
+          python -m patchright install chromium
+      - name: Restore tox environments
+        id: tox
+        uses: actions/cache/restore@v5
+        with:
+          path: .tox
+          key: tox-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('pyproject.toml', 'tox.ini') }}
+      - name: Run tests
+        env:
+          TOXENV: ${{ matrix.toxenv }}
+        run: tox
+      - name: Save browsers
+        if: github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ steps.browsers.outputs.cache-primary-key }}
+      - name: Save tox environments
+        if: github.ref == 'refs/heads/main' && steps.tox.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .tox
+          key: ${{ steps.tox.outputs.cache-primary-key }}
