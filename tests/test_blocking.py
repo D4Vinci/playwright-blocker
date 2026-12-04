@@ -34,7 +34,7 @@ async def dispatch(async_mode: bool, handler: Callable[..., Any], url: str, reso
     route.request.resource_type = resource_type
     if async_mode:
         route.abort = AsyncMock()
-        route.continue_ = AsyncMock()
+        route.fallback = AsyncMock()
         await handler(route)
     else:
         handler(route)
@@ -42,7 +42,8 @@ async def dispatch(async_mode: bool, handler: Callable[..., Any], url: str, reso
 
 
 def check_action(route: Mock, async_mode: bool, blocked: bool) -> None:
-    called, unused = (route.abort, route.continue_) if blocked else (route.continue_, route.abort)
+    called, unused = (route.abort, route.fallback) if blocked else (route.fallback, route.abort)
+    route.continue_.assert_not_called()
     unused.assert_not_called()
     called.assert_called_once_with()
     if async_mode:

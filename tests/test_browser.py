@@ -146,3 +146,38 @@ async def test_async_browser_blocking_and_removal(backend: str, site: tuple[str,
             await context.close()
         finally:
             await browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+def test_sync_allowed_requests_reach_context_routes(backend: str) -> None:
+    with import_module(f"{backend}.sync_api").sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(service_workers="block")
+            context.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<body>Mocked</body>"))
+            page = context.new_page()
+            inject(page)
+            page.goto("https://wait.test/", timeout=5000)
+            assert page.locator("body").inner_text() == "Mocked"
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+async def test_async_allowed_requests_reach_context_routes(backend: str) -> None:
+    async with import_module(f"{backend}.async_api").async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True)
+        try:
+            context = await browser.new_context(service_workers="block")
+            await context.route(
+                "**/*", lambda route: route.fulfill(content_type="text/html", body="<body>Mocked</body>")
+            )
+            page = await context.new_page()
+            await inject_async(page)
+            await page.goto("https://wait.test/", timeout=5000)
+            assert await page.locator("body").inner_text() == "Mocked"
+        finally:
+            await browser.close()

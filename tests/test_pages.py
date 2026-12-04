@@ -60,7 +60,7 @@ def test_accepts_a_compatible_page() -> None:
     route = Mock(request=Mock(url="https://ads.test/ad.js", resource_type="script"))
     handler(route)
     route.abort.assert_called_once_with()
-    route.continue_.assert_not_called()
+    route.fallback.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -71,4 +71,4 @@ async def test_accepts_a_compatible_async_page() -> None:
     route = Mock(request=Mock(url="https://ads.test/ad.js", resource_type="script"), abort=AsyncMock())
     await handler(route)
     route.abort.assert_awaited_once_with()
-    route.continue_.assert_not_called()
+    route.fallback.assert_not_called()

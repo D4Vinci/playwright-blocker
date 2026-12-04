@@ -82,7 +82,7 @@ def inject(
         if _blocked(route.request, disable_resources, domains, log):
             route.abort()
         else:
-            route.continue_()
+            route.fallback()
 
     if disable_resources or domains:
         page.route("**/*", handler)
@@ -105,7 +105,7 @@ async def inject_async(
         if _blocked(route.request, disable_resources, domains, log):
             await route.abort()
         else:
-            await route.continue_()
+            await route.fallback()
 
     if disable_resources or domains:
         await page.route("**/*", handler)
