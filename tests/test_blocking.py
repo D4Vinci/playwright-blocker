@@ -2,7 +2,7 @@ from collections.abc import Callable
 from inspect import iscoroutinefunction
 from logging import DEBUG
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
 
@@ -28,10 +28,19 @@ async def install(async_mode: bool, **options: Any) -> tuple[Mock, Callable[...,
     return target, handler
 
 
-async def dispatch(async_mode: bool, handler: Callable[..., Any], url: str, resource_type: str = "document") -> Mock:
+async def dispatch(
+    async_mode: bool,
+    handler: Callable[..., Any],
+    url: str,
+    resource_type: str = "document",
+    navigation: bool = False,
+    frame: object | None = None,
+) -> Mock:
     route = Mock()
     route.request.url = url
     route.request.resource_type = resource_type
+    route.request.is_navigation_request.return_value = navigation
+    route.request.frame = frame or Mock()
     if async_mode:
         route.abort = AsyncMock()
         route.fallback = AsyncMock()
@@ -80,6 +89,58 @@ async def test_domain_boundaries(async_mode: bool, url: str, blocked: bool) -> N
 async def test_bundled_and_custom_domains(async_mode: bool, domain: str) -> None:
     _, handler = await install(async_mode, blocked_domains={"custom.test"})
     check_action(await dispatch(async_mode, handler, f"https://{domain}/script.js"), async_mode, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net"])
+async def test_main_navigation_allows_bundled_domains(async_mode: bool, domain: str) -> None:
+    page, handler = await install(async_mode)
+    route = await dispatch(async_mode, handler, f"https://{domain}/", navigation=True, frame=page.main_frame)
+    check_action(route, async_mode, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block_ads", [False, True])
+@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net", "custom.test"])
+async def test_explicit_domains_block_main_navigation(async_mode: bool, block_ads: bool, domain: str) -> None:
+    page, handler = await install(
+        async_mode, block_ads=block_ads, blocked_domains=iter(["doubleclick.net", "custom.test"])
+    )
+    route = await dispatch(async_mode, handler, f"https://{domain}/", navigation=True, frame=page.main_frame)
+    check_action(route, async_mode, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource_type", ["script", "image", "fetch"])
+async def test_bundled_domains_block_main_frame_resources(async_mode: bool, resource_type: str) -> None:
+    page, handler = await install(async_mode)
+    route = await dispatch(
+        async_mode, handler, "https://doubleclick.net/resource", resource_type, frame=page.main_frame
+    )
+    check_action(route, async_mode, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detached", [False, True])
+async def test_bundled_domains_block_iframe_navigation(async_mode: bool, detached: bool) -> None:
+    page, handler = await install(async_mode)
+    frame = Mock(parent_frame=None if detached else page.main_frame)
+    route = await dispatch(async_mode, handler, "https://doubleclick.net/", navigation=True, frame=frame)
+    check_action(route, async_mode, True)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_frame_keeps_ad_domain_blocked(async_mode: bool) -> None:
+    _, handler = await install(async_mode)
+    request = Mock(url="https://doubleclick.net/", resource_type="document")
+    request.is_navigation_request.return_value = True
+    type(request).frame = PropertyMock(side_effect=RuntimeError("Frame unavailable"))
+    route = Mock(request=request, abort=AsyncMock() if async_mode else Mock())
+    if async_mode:
+        await handler(route)
+    else:
+        handler(route)
+    check_action(route, async_mode, True)
 
 
 @pytest.mark.asyncio
