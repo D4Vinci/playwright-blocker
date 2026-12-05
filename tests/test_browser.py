@@ -17,17 +17,19 @@ def site() -> Iterator[tuple[str, list[str]]]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             received.append(self.path)
-            if self.path in ("/", "/removed.html"):
+            if self.path in ("/", "/removed.html", "/main.html"):
                 scripts = (
                     '<script src="http://doubleclick.net:{port}/ad.js"></script>'
                     '<script src="http://sub.doubleclick.net:{port}/subad.js"></script>'
-                    if self.path == "/"
+                    if self.path != "/removed.html"
                     else ""
                 )
+                frame = '<iframe src="/frame.html"></iframe>' if self.path == "/main.html" else ""
                 body = (
                     '<!DOCTYPE html><html><head><link rel="icon" href="data:,">'
                     '<link rel="stylesheet" href="/style.css"></head><body>'
                     '<img src="/image.svg" alt="test">'
+                    + frame
                     + scripts
                     + '<script src="http://ads.test:{port}/custom.js"></script>'
                     '<script src="http://notads.test:{port}/allowed.js"></script>'
@@ -179,5 +181,68 @@ async def test_async_allowed_requests_reach_context_routes(backend: str) -> None
             await inject_async(page)
             await page.goto("https://wait.test/", timeout=5000)
             assert await page.locator("body").inner_text() == "Mocked"
+        finally:
+            await browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+@pytest.mark.parametrize("host", ["doubleclick.net", "sub.doubleclick.net"])
+def test_sync_ad_site_navigation(backend: str, host: str, site: tuple[str, list[str]]) -> None:
+    url, received = site
+    url = url.replace("127.0.0.1", host) + "/main.html"
+    failed: list[str] = []
+    api = import_module(f"{backend}.sync_api")
+    with api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=LAUNCH_ARGS)
+        try:
+            context = browser.new_context(service_workers="block")
+            page = context.new_page()
+            inject(page, blocked_domains={"ads.test"})
+            page.on("requestfailed", partial(record_failure, failed))
+            page.goto(url, wait_until="networkidle", timeout=5000)
+            assert set(received) == {"/main.html", "/allowed.js"}
+            assert page.locator("body").get_attribute("data-loaded") == "/allowed.js,"
+            assert len(failed) == 6
+            for path in ("/ad.js", "/subad.js", "/custom.js", "/style.css", "/image.svg", "/frame.html"):
+                assert any(request.endswith(path) for request in failed), (path, failed)
+            received.clear()
+            other_page = context.new_page()
+            inject(other_page, blocked_domains={"doubleclick.net"})
+            with pytest.raises(api.Error, match="net::ERR_FAILED"):
+                other_page.goto(url, timeout=5000)
+            assert not received
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+@pytest.mark.parametrize("host", ["doubleclick.net", "sub.doubleclick.net"])
+async def test_async_ad_site_navigation(backend: str, host: str, site: tuple[str, list[str]]) -> None:
+    url, received = site
+    url = url.replace("127.0.0.1", host) + "/main.html"
+    failed: list[str] = []
+    api = import_module(f"{backend}.async_api")
+    async with api.async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, args=LAUNCH_ARGS)
+        try:
+            context = await browser.new_context(service_workers="block")
+            page = await context.new_page()
+            await inject_async(page, blocked_domains={"ads.test"})
+            page.on("requestfailed", partial(record_failure, failed))
+            await page.goto(url, wait_until="networkidle", timeout=5000)
+            assert set(received) == {"/main.html", "/allowed.js"}
+            assert await page.locator("body").get_attribute("data-loaded") == "/allowed.js,"
+            assert len(failed) == 6
+            for path in ("/ad.js", "/subad.js", "/custom.js", "/style.css", "/image.svg", "/frame.html"):
+                assert any(request.endswith(path) for request in failed), (path, failed)
+            received.clear()
+            other_page = await context.new_page()
+            await inject_async(other_page, blocked_domains={"doubleclick.net"})
+            with pytest.raises(api.Error, match="net::ERR_FAILED"):
+                await other_page.goto(url, timeout=5000)
+            assert not received
         finally:
             await browser.close()

@@ -11,6 +11,7 @@ from playwright_blocker._types import AsyncRoute, SyncRoute
 
 class CompatiblePage:
     context = object()
+    main_frame = object()
 
     def __init__(self) -> None:
         self.routes: list[tuple[str, Callable[[SyncRoute], None]]] = []
@@ -21,6 +22,7 @@ class CompatiblePage:
 
 class CompatibleAsyncPage:
     context = object()
+    main_frame = object()
 
     def __init__(self) -> None:
         self.routes: list[tuple[str, Callable[[AsyncRoute], Awaitable[None]]]] = []

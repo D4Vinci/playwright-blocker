@@ -9,6 +9,11 @@ class Request(Protocol):
     @property
     def resource_type(self) -> str: ...
 
+    @property
+    def frame(self) -> object: ...
+
+    def is_navigation_request(self) -> bool: ...
+
 
 class SyncRoute(Protocol):
     @property
@@ -32,11 +37,17 @@ class SyncPage(Protocol):
     @property
     def context(self) -> object: ...
 
+    @property
+    def main_frame(self) -> object: ...
+
     def route(self, url: str, handler: Callable[[SyncRoute], None]) -> object: ...
 
 
 class AsyncPage(Protocol):
     @property
     def context(self) -> object: ...
+
+    @property
+    def main_frame(self) -> object: ...
 
     def route(self, url: str, handler: Callable[[AsyncRoute], Awaitable[None]]) -> Awaitable[object]: ...

@@ -81,6 +81,8 @@ handler = inject(
 
 Use lowercase hostnames without a scheme, path or port. A domain also blocks its subdomains: `example.com` matches `cdn.example.com`, but does not match `notexample.com`. Input sets are copied and are not changed.
 
+Bundled ad domains are allowed when navigating the main page. Ad scripts, images, and iframes are still blocked. Domains passed in `blocked_domains` also block main-page navigation.
+
 `disable_resources=True` blocks these resource types: `font`, `image`, `media`, `beacon`, `object`, `imageset`, `texttrack`, `websocket`, `csp_report`, and `stylesheet`. Only resource types reported by the driver's HTTP route API can be blocked. This option does not intercept WebSocket connections.
 
 To use only your own domains, pass `block_ads=False`. If all options are off, no route is added.

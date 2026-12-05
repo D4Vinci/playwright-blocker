@@ -56,6 +56,13 @@ def _domains(block_ads: bool, blocked_domains: Iterable[str] | None) -> frozense
     return domains
 
 
+def _navigates(route: SyncRoute | AsyncRoute, page: SyncPage | AsyncPage) -> bool:
+    try:
+        return route.request.is_navigation_request() and route.request.frame == page.main_frame
+    except Exception:
+        return False
+
+
 def _blocked(request: Request, disable_resources: bool, domains: frozenset[str], logger: Logger) -> bool:
     if disable_resources and request.resource_type in EXTRA_RESOURCES:
         logger.debug(f'Blocking background resource "{request.url}" of type "{request.resource_type}"')
@@ -75,11 +82,12 @@ def inject(
 ) -> Callable[[SyncRoute], None]:
     """Install blocking on a sync page and return its removable route handler."""
     _validate_page(page)
-    domains = _domains(block_ads, blocked_domains)
+    custom_domains = frozenset(blocked_domains or ())
+    domains = _domains(block_ads, custom_domains)
     log = _get_logger()
 
     def handler(route: SyncRoute) -> None:
-        if _blocked(route.request, disable_resources, domains, log):
+        if _blocked(route.request, disable_resources, custom_domains if _navigates(route, page) else domains, log):
             route.abort()
         else:
             route.fallback()
@@ -98,11 +106,12 @@ async def inject_async(
 ) -> Callable[[AsyncRoute], Awaitable[None]]:
     """Install blocking on an async page and return its removable route handler."""
     _validate_page(page)
-    domains = _domains(block_ads, blocked_domains)
+    custom_domains = frozenset(blocked_domains or ())
+    domains = _domains(block_ads, custom_domains)
     log = _get_logger()
 
     async def handler(route: AsyncRoute) -> None:
-        if _blocked(route.request, disable_resources, domains, log):
+        if _blocked(route.request, disable_resources, custom_domains if _navigates(route, page) else domains, log):
             await route.abort()
         else:
             await route.fallback()
