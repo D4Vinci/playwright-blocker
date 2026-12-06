@@ -1,12 +1,14 @@
+import socket
 from collections.abc import Callable
 from inspect import iscoroutinefunction
 from logging import DEBUG
+from threading import get_ident
 from typing import Any
 from unittest.mock import AsyncMock, Mock, PropertyMock
 
 import pytest
 
-from playwright_blocker import inject, inject_async
+from playwright_blocker import inject, inject_async, validate_url
 from playwright_blocker._blocking import EXTRA_RESOURCES
 from playwright_blocker._domains import AD_DOMAINS
 
@@ -67,8 +69,13 @@ def check_action(route: Mock, async_mode: bool, blocked: bool) -> None:
         ("https://cdn.ads.test/banner", True),
         ("https://deep.cdn.ads.test/banner", True),
         ("https://ADS.TEST:8443/banner", True),
+        ("https://ads.test./banner", True),
+        ("https://cdn.ads.test./banner", True),
+        ("https://ADS.TEST.:8443/banner", True),
         ("https://notads.test/banner", False),
+        ("https://notads.test./banner", False),
         ("https://ads.test.safe.test/banner", False),
+        ("https://ads.test.safe.test./banner", False),
         ("https://safe.test/ads.test", False),
         ("https://ads.test@safe.test/banner", False),
         ("https://safe.test/?host=ads.test", False),
@@ -92,7 +99,7 @@ async def test_bundled_and_custom_domains(async_mode: bool, domain: str) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net"])
+@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net", "doubleclick.net."])
 async def test_main_navigation_allows_bundled_domains(async_mode: bool, domain: str) -> None:
     page, handler = await install(async_mode)
     route = await dispatch(async_mode, handler, f"https://{domain}/", navigation=True, frame=page.main_frame)
@@ -101,7 +108,7 @@ async def test_main_navigation_allows_bundled_domains(async_mode: bool, domain: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("block_ads", [False, True])
-@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net", "custom.test"])
+@pytest.mark.parametrize("domain", ["doubleclick.net", "sub.doubleclick.net", "custom.test", "custom.test."])
 async def test_explicit_domains_block_main_navigation(async_mode: bool, block_ads: bool, domain: str) -> None:
     page, handler = await install(
         async_mode, block_ads=block_ads, blocked_domains=iter(["doubleclick.net", "custom.test"])
@@ -177,6 +184,27 @@ async def test_domain_iterators_are_saved_once(async_mode: bool) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second_async", [False, True], ids=["second-sync", "second-async"])
+async def test_injections_keep_separate_settings(async_mode: bool, second_async: bool) -> None:
+    first_page, first = await install(
+        async_mode, blocked_domains={"first.test"}, disable_resources=True, block_private_ips=True
+    )
+    second_page, second = await install(second_async, block_ads=False, blocked_domains={"second.test"})
+    for url, resource_type, first_blocked, second_blocked in (
+        ("https://first.test/", "document", True, False),
+        ("https://second.test/", "document", False, True),
+        ("https://safe.test/image.png", "image", True, False),
+        ("http://127.0.0.1/", "document", True, False),
+        ("https://doubleclick.net/script.js", "script", True, False),
+    ):
+        check_action(await dispatch(async_mode, first, url, resource_type), async_mode, first_blocked)
+        check_action(await dispatch(second_async, second, url, resource_type), second_async, second_blocked)
+    for mode, page, handler in ((async_mode, first_page, first), (second_async, second_page, second)):
+        route = await dispatch(mode, handler, "https://doubleclick.net/", navigation=True, frame=page.main_frame)
+        check_action(route, mode, False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "resource_type",
     ["font", "image", "media", "beacon", "object", "imageset", "texttrack", "websocket", "csp_report", "stylesheet"],
@@ -229,6 +257,162 @@ async def test_installs_do_not_remove_existing_routes(async_mode: bool) -> None:
     target, _ = await install(async_mode)
     target.unroute.assert_not_called()
     target.unroute_all.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"block_private_ips": False}])
+async def test_private_ip_validation_is_optional(
+    async_mode: bool, options: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    validator = Mock(side_effect=AssertionError("Validation must be disabled"))
+    monkeypatch.setattr("playwright_blocker._blocking.validate_url", validator)
+    target, handler = await install(async_mode, block_ads=False, **options)
+    target.route.assert_not_called()
+    check_action(await dispatch(async_mode, handler, "http://127.0.0.1/"), async_mode, False)
+    validator.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "url", "resource_type", "navigation"),
+    [
+        ({"block_ads": False, "disable_resources": True}, "https://safe.test/image.png", "image", False),
+        ({"block_ads": False, "blocked_domains": {"blocked.test"}}, "https://blocked.test/", "document", True),
+        ({"block_ads": True}, "https://doubleclick.net/script.js", "script", False),
+    ],
+)
+async def test_rejected_requests_skip_ip_validation(
+    async_mode: bool,
+    options: dict[str, Any],
+    url: str,
+    resource_type: str,
+    navigation: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validator = Mock(side_effect=AssertionError("Rejected requests must skip IP validation"))
+    resolver = Mock(side_effect=AssertionError("Rejected requests must skip DNS"))
+    monkeypatch.setattr("playwright_blocker._blocking.validate_url", validator)
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    page, handler = await install(async_mode, block_private_ips=True, **options)
+    route = await dispatch(async_mode, handler, url, resource_type, navigation, page.main_frame)
+    check_action(route, async_mode, True)
+    validator.assert_not_called()
+    resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_private_ip_option_installs_a_route(async_mode: bool) -> None:
+    target, handler = await install(async_mode, block_ads=False, block_private_ips=True)
+    target.route.assert_called_once_with("**/*", handler)
+    assert target.route.call_args.args[1] is handler
+    if async_mode:
+        target.route.assert_awaited_once_with("**/*", handler)
+    check_action(await dispatch(async_mode, handler, "https://1.1.1.1/"), async_mode, False)
+    target.unroute.assert_not_called()
+    target.unroute_all.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/latest/"])
+@pytest.mark.parametrize("kind", ["main", "frame", "resource"])
+async def test_private_ips_block_all_request_kinds(async_mode: bool, url: str, kind: str) -> None:
+    page, handler = await install(async_mode, block_ads=False, block_private_ips=True)
+    route = await dispatch(
+        async_mode,
+        handler,
+        url,
+        "fetch" if kind == "resource" else "document",
+        navigation=kind != "resource",
+        frame=page.main_frame if kind != "frame" else Mock(),
+    )
+    check_action(route, async_mode, True)
+
+
+@pytest.mark.asyncio
+async def test_ad_navigation_still_validates_the_url(async_mode: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    validator = Mock(wraps=validate_url)
+    resolver = Mock(side_effect=AssertionError("Unexpected DNS lookup"))
+    monkeypatch.setattr("playwright_blocker._blocking.validate_url", validator)
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    page, handler = await install(async_mode, block_private_ips=True)
+    route = await dispatch(async_mode, handler, "https://doubleclick.net/", navigation=True, frame=page.main_frame)
+    check_action(route, async_mode, False)
+    validator.assert_called_once_with("https://doubleclick.net/")
+    resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["http://localhost/", "https://private.test/", "http://127.0.0.1.test/"])
+@pytest.mark.parametrize("kind", ["main", "frame", "resource"])
+async def test_hostnames_pass_without_dns(
+    async_mode: bool, url: str, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = Mock(side_effect=AssertionError("Unexpected DNS lookup"))
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    page, handler = await install(async_mode, block_ads=False, block_private_ips=True)
+    route = await dispatch(
+        async_mode,
+        handler,
+        url,
+        "fetch" if kind == "resource" else "document",
+        navigation=kind != "resource",
+        frame=page.main_frame if kind != "frame" else Mock(),
+    )
+    check_action(route, async_mode, False)
+    resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    ["http://user-secret:password-secret@blocked.test/?token=query-secret", "http://[bad-host/?token=query-secret"],
+)
+async def test_early_blocks_keep_url_secrets_out_of_logs(
+    async_mode: bool, url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(DEBUG, logger="scrapling")
+    resolver = Mock(side_effect=AssertionError("Rejected requests must skip DNS"))
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    _, handler = await install(async_mode, block_private_ips=True, blocked_domains={"blocked.test"})
+    check_action(await dispatch(async_mode, handler, url), async_mode, True)
+    resolver.assert_not_called()
+    assert caplog.records
+    assert all(secret not in caplog.text for secret in (url, "user-secret", "password-secret", "query-secret"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disable_resources", [False, True])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user-secret:password-secret@127.0.0.1/?token=query-secret",
+        "http://127.0.0.1/?token=query-secret",
+        "http://[bad-host/?token=query-secret",
+    ],
+)
+async def test_validation_logs_do_not_expose_urls(
+    async_mode: bool, url: str, disable_resources: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(DEBUG, logger="scrapling")
+    _, handler = await install(async_mode, block_ads=False, block_private_ips=True, disable_resources=disable_resources)
+    check_action(await dispatch(async_mode, handler, url, "image"), async_mode, True)
+    assert caplog.records
+    assert all(secret not in caplog.text for secret in (url, "user-secret", "password-secret", "query-secret"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://1.1.1.1/", "https://private.test/"])
+async def test_async_validation_uses_the_current_thread(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    thread_ids: list[int] = []
+
+    def validate(value: str) -> None:
+        thread_ids.append(get_ident())
+        validate_url(value)
+
+    monkeypatch.setattr("playwright_blocker._blocking.validate_url", validate)
+    _, handler = await install(True, block_ads=False, block_private_ips=True)
+    check_action(await dispatch(True, handler, url), True, False)
+    assert thread_ids == [get_ident()]
 
 
 def test_bundled_data() -> None:

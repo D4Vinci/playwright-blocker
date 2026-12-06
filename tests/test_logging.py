@@ -123,9 +123,10 @@ async def test_logger_registered_after_an_earlier_install_is_selected(async_mode
         second = await install(async_mode)
         with patch.object(logger, "handle", wraps=logger.handle) as handle:
             await dispatch(async_mode, second)
+            await dispatch(async_mode, first)
             handle.assert_called_once()
             assert handle.call_args.args[0].name == "scrapling"
-        fallback_handle.assert_called_once()
+        assert fallback_handle.call_count == 2
 
 
 @pytest.mark.asyncio
