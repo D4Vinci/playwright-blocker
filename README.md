@@ -1,10 +1,8 @@
 # playwright-blocker
 
-A plugin library for any Playwright-based library that allows blocking ads, domains, and resource types through injectors. Supports sync and async pages.
+A plugin library for any Playwright-based library that allows blocking ads, domains, and resource types through injectors. Supports sync and async pages, with optional IP checks to reduce SSRF risk.
 
 This library was ported from the blocking code inside [Scrapling](https://github.com/D4Vinci/Scrapling).
-
-The package uses only the Python standard library.
 
 ## Install
 
@@ -57,19 +55,18 @@ async def main():
 asyncio.run(main())
 ```
 
-These examples use Playwright. The same `inject` and `inject_async` calls work with pages from any Playwright-based library.
-
 ## Options
 
-Both functions take a page as their first argument. Set the other arguments by name.
+Pass the page first and options by name.
 
 | Argument            | Default | Effect                                                                   |
 |---------------------|---------|--------------------------------------------------------------------------|
 | `block_ads`         | `True`  | Block the bundled ad and tracking domains.                               |
 | `blocked_domains`   | `None`  | Add domain names to block. Accepts a set or another iterable of strings. |
 | `disable_resources` | `False` | Block the resource types listed below.                                   |
+| `block_private_ips` | `False` | Block unsafe IP addresses written in intercepted URLs.                   |
 
-Logging is automatic. Blocked requests are logged at `DEBUG` level.
+Blocked requests are logged at `DEBUG` level.
 
 ```python
 handler = inject(
@@ -79,36 +76,56 @@ handler = inject(
 )
 ```
 
-Use lowercase hostnames without a scheme, path or port. A domain also blocks its subdomains: `example.com` matches `cdn.example.com`, but does not match `notexample.com`. Input sets are copied and are not changed.
+Use lowercase hostnames without a scheme, path or port. Domain rules include subdomains.
 
-Bundled ad domains are allowed when navigating the main page. Ad scripts, images, and iframes are still blocked. Domains passed in `blocked_domains` also block main-page navigation.
+Bundled ad domains are allowed for main-page navigation. Explicit `blocked_domains` apply to all requests.
 
-`disable_resources=True` blocks these resource types: `font`, `image`, `media`, `beacon`, `object`, `imageset`, `texttrack`, `websocket`, `csp_report`, and `stylesheet`. Only resource types reported by the driver's HTTP route API can be blocked. This option does not intercept WebSocket connections.
+`disable_resources=True` blocks these resource types: `font`, `image`, `media`, `beacon`, `object`, `imageset`, `texttrack`, `websocket`, `csp_report`, and `stylesheet`. These rules apply to HTTP routes; they do not intercept WebSocket connections.
 
-To use only your own domains, pass `block_ads=False`. If all options are off, no route is added.
+To use only your own domains, pass `block_ads=False`.
+
+## IP checks
+
+`block_private_ips=True` blocks non-public IP addresses written in intercepted request URLs. Checks use `netaddr` without DNS lookups or target connections.
+
+```python
+handler = inject(page, block_ads=False, block_private_ips=True)
+```
+
+Use the same check without Playwright:
+
+```python
+from playwright_blocker import validate_url
+
+validate_url("https://1.1.1.1")
+```
+
+`validate_url(url)` checks only the host IP. Pass a valid, normalized absolute URL. It returns `None` or raises `ValueError` for a blocked IP or an unreadable host.
+
+Hostnames, including `localhost` and names that resolve to private IPs, pass this check.
+
+[Page routes](https://playwright.dev/python/docs/api/class-page#page-route) do not cover HTTP redirect targets, initial popup requests, or Service Worker traffic.
+
+Use `service_workers="block"` and enforce destination IP rules with a firewall or proxy for SSRF protection across DNS and redirects.
 
 ## Development
 
-From this directory:
-
 ```bash
-python -m pip install -e ".[test]" mypy pyright ruff build twine tox
+python -m pip install -e ".[test,dev]"
 python -m playwright install chromium
 python -m patchright install chromium
 python -m pytest
-mypy src/
-pyright
+mypy src tests
+pyright src tests
 ruff check .
 ruff format --check .
 python -m build
 python -m twine check dist/*
 ```
 
-The browser tests run in sequence and use a local HTTP server. They check sync and async page routing and reject browser contexts.
-
 ## Domain list and license
 
-The bundled domains were extracted from [Peter Lowe's ad and tracking server list](https://pgl.yoyo.org/adservers/), using its [plain hostname format](https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&startyear=2000&mimetype=plaintext). Source credit is also kept in the data module.
+The bundled domains were extracted from [Peter Lowe's ad and tracking server list](https://pgl.yoyo.org/adservers/), using its [plain hostname format](https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&startyear=2000&mimetype=plaintext).
 
 The code is under the [BSD 3-Clause license](LICENSE).
 

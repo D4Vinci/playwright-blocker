@@ -1,9 +1,11 @@
+import socket
 from collections.abc import Iterator
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from threading import Thread
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -87,6 +89,10 @@ def record_failure(failed: list[str], request: Any) -> None:
     failed.append(request.url)
 
 
+def fulfill_page(route: Any, body: str) -> Any:
+    return route.fulfill(content_type="text/html", body=f"<body>{body}</body>")
+
+
 @pytest.mark.browser
 @pytest.mark.parametrize("backend", ["playwright", "patchright"])
 def test_sync_browser_blocking_and_removal(backend: str, site: tuple[str, list[str]]) -> None:
@@ -152,16 +158,22 @@ async def test_async_browser_blocking_and_removal(backend: str, site: tuple[str,
 
 @pytest.mark.browser
 @pytest.mark.parametrize("backend", ["playwright", "patchright"])
-def test_sync_allowed_requests_reach_context_routes(backend: str) -> None:
+@pytest.mark.parametrize("block_private_ips", [False, True])
+def test_sync_allowed_requests_reach_context_routes(
+    backend: str, block_private_ips: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = Mock(side_effect=AssertionError("Unexpected DNS lookup"))
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
     with import_module(f"{backend}.sync_api").sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
             context = browser.new_context(service_workers="block")
-            context.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<body>Mocked</body>"))
+            context.route("**/*", partial(fulfill_page, body="Mocked"))
             page = context.new_page()
-            inject(page)
+            inject(page, block_private_ips=block_private_ips)
             page.goto("https://wait.test/", timeout=5000)
             assert page.locator("body").inner_text() == "Mocked"
+            resolver.assert_not_called()
         finally:
             browser.close()
 
@@ -169,18 +181,80 @@ def test_sync_allowed_requests_reach_context_routes(backend: str) -> None:
 @pytest.mark.browser
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["playwright", "patchright"])
-async def test_async_allowed_requests_reach_context_routes(backend: str) -> None:
+@pytest.mark.parametrize("block_private_ips", [False, True])
+async def test_async_allowed_requests_reach_context_routes(
+    backend: str, block_private_ips: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver = Mock(side_effect=AssertionError("Unexpected DNS lookup"))
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
     async with import_module(f"{backend}.async_api").async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
         try:
             context = await browser.new_context(service_workers="block")
-            await context.route(
-                "**/*", lambda route: route.fulfill(content_type="text/html", body="<body>Mocked</body>")
-            )
+            await context.route("**/*", partial(fulfill_page, body="Mocked"))
             page = await context.new_page()
-            await inject_async(page)
+            await inject_async(page, block_private_ips=block_private_ips)
             await page.goto("https://wait.test/", timeout=5000)
             assert await page.locator("body").inner_text() == "Mocked"
+            resolver.assert_not_called()
+        finally:
+            await browser.close()
+
+
+@pytest.fixture
+def private_listener() -> Iterator[tuple[str, socket.socket]]:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(0.1)
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}/", listener
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+def test_sync_private_ip_blocking_and_removal(backend: str, private_listener: tuple[str, socket.socket]) -> None:
+    url, listener = private_listener
+    api = import_module(f"{backend}.sync_api")
+    with api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, args=LAUNCH_ARGS)
+        try:
+            context = browser.new_context(service_workers="block")
+            page = context.new_page()
+            handler = inject(page, block_ads=False, block_private_ips=True)
+            with pytest.raises(api.Error, match="net::ERR_FAILED"):
+                page.goto(url, timeout=5000)
+            with pytest.raises(socket.timeout):
+                with listener.accept()[0]:
+                    pass
+            page.unroute("**/*", handler)
+            context.route("**/*", partial(fulfill_page, body="Removed"))
+            page.goto(url, timeout=5000)
+            assert page.locator("body").inner_text() == "Removed"
+        finally:
+            browser.close()
+
+
+@pytest.mark.browser
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["playwright", "patchright"])
+async def test_async_private_ip_blocking_and_removal(backend: str, private_listener: tuple[str, socket.socket]) -> None:
+    url, listener = private_listener
+    api = import_module(f"{backend}.async_api")
+    async with api.async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, args=LAUNCH_ARGS)
+        try:
+            context = await browser.new_context(service_workers="block")
+            page = await context.new_page()
+            handler = await inject_async(page, block_ads=False, block_private_ips=True)
+            with pytest.raises(api.Error, match="net::ERR_FAILED"):
+                await page.goto(url, timeout=5000)
+            with pytest.raises(socket.timeout):
+                with listener.accept()[0]:
+                    pass
+            await page.unroute("**/*", handler)
+            await context.route("**/*", partial(fulfill_page, body="Removed"))
+            await page.goto(url, timeout=5000)
+            assert await page.locator("body").inner_text() == "Removed"
         finally:
             await browser.close()
 
