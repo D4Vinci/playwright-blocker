@@ -1,13 +1,52 @@
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Iterable
+from functools import lru_cache
 from logging import INFO, Formatter, Logger, StreamHandler, getLogger
+from re import IGNORECASE, Pattern, compile as re_compile, escape as re_escape
+from typing import cast
 from urllib.parse import urlsplit
 
-from ._types import AsyncPage, AsyncRoute, Request, SyncPage, SyncRoute
+from ._types import AsyncPage, AsyncRoute, AsyncRouteHandler, Request, SyncPage, SyncRoute, SyncRouteHandler
 from ._validation import validate_url
 
 EXTRA_RESOURCES = frozenset(
     {"font", "image", "media", "beacon", "object", "imageset", "texttrack", "websocket", "csp_report", "stylesheet"}
 )
+
+_IP_OR_INVALID_HOST = (
+    r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+)){0,3}\.?(?:[:/?#\\]|$)"
+    r"|[^/?#]*[^a-z0-9.:/?#-]"
+    r"|[^/?#]*\.\."
+    r"|\."
+    r"|[^/?#]*[^./:?#\\]{64}"
+)
+
+
+@lru_cache(maxsize=1)
+def _ad_domains_alt() -> str:
+    from ._domains import AD_DOMAINS
+
+    return "|".join(re_escape(domain) for domain in sorted(AD_DOMAINS))
+
+
+@lru_cache(maxsize=64)
+def _compile_route_pattern(
+    block_ads: bool,
+    custom_domains: frozenset[str],
+    block_private_ips: bool,
+) -> Pattern[str]:
+    parts: list[str] = []
+    domain_alts: list[str] = []
+    if block_ads:
+        domain_alts.append(_ad_domains_alt())
+    if custom_domains:
+        domain_alts.append("|".join(re_escape(domain) for domain in sorted(custom_domains)))
+    if domain_alts:
+        parts.append(rf"(?:[^/?#\\]*\.)?(?:{'|'.join(domain_alts)})\.?(?:[:/?#\\]|$)")
+        if not block_private_ips:
+            parts.append(r"[^/?#]*\[")
+    if block_private_ips:
+        parts.append(_IP_OR_INVALID_HOST)
+    return re_compile(rf"^[^/\\]+[/\\]{{2}}(?:[^/@?#\\]*@)?(?:{'|'.join(parts)})", IGNORECASE)
 
 
 class _Blocker:
@@ -23,7 +62,7 @@ class _Blocker:
             raise TypeError("Expected a Playwright-compatible Page.")
         self._page = page
         self._block_ads = block_ads
-        self._custom_domains = frozenset(blocked_domains or ())
+        self._custom_domains = frozenset(domain for domain in (blocked_domains or ()) if domain)
         self._domains = self._custom_domains
         if block_ads:
             from ._domains import AD_DOMAINS
@@ -33,6 +72,11 @@ class _Blocker:
         self._block_private_ips = block_private_ips
         self._logger = self._get_logger()
         self.enabled = bool(disable_resources or self._domains or block_private_ips)
+        self.pattern: str | Pattern[str] = (
+            "**/*"
+            if disable_resources or not self.enabled
+            else _compile_route_pattern(block_ads, self._custom_domains, block_private_ips)
+        )
 
     @staticmethod
     def _get_logger() -> Logger:
@@ -94,17 +138,27 @@ class _Blocker:
                 return True
         return False
 
-    def handle(self, route: SyncRoute) -> None:
-        if self._blocked(route.request):
-            route.abort()
-        else:
-            route.fallback()
+    def make_sync_handler(self) -> SyncRouteHandler:
+        def handle(route: SyncRoute) -> None:
+            if self._blocked(route.request):
+                route.abort()
+            else:
+                route.fallback()
 
-    async def handle_async(self, route: AsyncRoute) -> None:
-        if self._blocked(route.request):
-            await route.abort()
-        else:
-            await route.fallback()
+        handler = cast(SyncRouteHandler, handle)
+        handler.pattern = self.pattern
+        return handler
+
+    def make_async_handler(self) -> AsyncRouteHandler:
+        async def handle(route: AsyncRoute) -> None:
+            if self._blocked(route.request):
+                await route.abort()
+            else:
+                await route.fallback()
+
+        handler = cast(AsyncRouteHandler, handle)
+        handler.pattern = self.pattern
+        return handler
 
 
 def inject(
@@ -114,12 +168,12 @@ def inject(
     blocked_domains: Iterable[str] | None = None,
     disable_resources: bool = False,
     block_private_ips: bool = False,
-) -> Callable[[SyncRoute], None]:
+) -> SyncRouteHandler:
     """Install blocking on a sync page and return its removable route handler."""
     blocker = _Blocker(page, block_ads, blocked_domains, disable_resources, block_private_ips)
-    handler = blocker.handle
+    handler = blocker.make_sync_handler()
     if blocker.enabled:
-        page.route("**/*", handler)
+        page.route(blocker.pattern, handler)
     return handler
 
 
@@ -130,10 +184,10 @@ async def inject_async(
     blocked_domains: Iterable[str] | None = None,
     disable_resources: bool = False,
     block_private_ips: bool = False,
-) -> Callable[[AsyncRoute], Awaitable[None]]:
+) -> AsyncRouteHandler:
     """Install blocking on an async page and return its removable route handler."""
     blocker = _Blocker(page, block_ads, blocked_domains, disable_resources, block_private_ips)
-    handler = blocker.handle_async
+    handler = blocker.make_async_handler()
     if blocker.enabled:
-        await page.route("**/*", handler)
+        await page.route(blocker.pattern, handler)
     return handler

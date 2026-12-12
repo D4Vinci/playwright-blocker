@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from re import Pattern
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -14,9 +15,9 @@ class CompatiblePage:
     main_frame = object()
 
     def __init__(self) -> None:
-        self.routes: list[tuple[str, Callable[[SyncRoute], None]]] = []
+        self.routes: list[tuple[str | Pattern[str], Callable[[SyncRoute], None]]] = []
 
-    def route(self, url: str, handler: Callable[[SyncRoute], None]) -> None:
+    def route(self, url: str | Pattern[str], handler: Callable[[SyncRoute], None]) -> None:
         self.routes.append((url, handler))
 
 
@@ -25,9 +26,9 @@ class CompatibleAsyncPage:
     main_frame = object()
 
     def __init__(self) -> None:
-        self.routes: list[tuple[str, Callable[[AsyncRoute], Awaitable[None]]]] = []
+        self.routes: list[tuple[str | Pattern[str], Callable[[AsyncRoute], Awaitable[None]]]] = []
 
-    async def route(self, url: str, handler: Callable[[AsyncRoute], Awaitable[None]]) -> None:
+    async def route(self, url: str | Pattern[str], handler: Callable[[AsyncRoute], Awaitable[None]]) -> None:
         self.routes.append((url, handler))
 
 
@@ -58,7 +59,7 @@ async def test_rejects_non_pages(async_mode: bool, block_ads: bool, target: Any)
 def test_accepts_a_compatible_page() -> None:
     page = CompatiblePage()
     handler = inject(page, block_ads=False, blocked_domains={"ads.test"})
-    assert page.routes == [("**/*", handler)]
+    assert page.routes == [(handler.pattern, handler)]
     route = Mock(request=Mock(url="https://ads.test/ad.js", resource_type="script"))
     handler(route)
     route.abort.assert_called_once_with()
@@ -69,7 +70,7 @@ def test_accepts_a_compatible_page() -> None:
 async def test_accepts_a_compatible_async_page() -> None:
     page = CompatibleAsyncPage()
     handler = await inject_async(page, block_ads=False, blocked_domains={"ads.test"})
-    assert page.routes == [("**/*", handler)]
+    assert page.routes == [(handler.pattern, handler)]
     route = Mock(request=Mock(url="https://ads.test/ad.js", resource_type="script"), abort=AsyncMock())
     await handler(route)
     route.abort.assert_awaited_once_with()
