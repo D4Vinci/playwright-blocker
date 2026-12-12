@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from re import Pattern
 from typing import Protocol
 
 
@@ -33,6 +34,18 @@ class AsyncRoute(Protocol):
     def fallback(self) -> Awaitable[None]: ...
 
 
+class SyncRouteHandler(Protocol):
+    pattern: str | Pattern[str]
+
+    def __call__(self, route: SyncRoute) -> None: ...
+
+
+class AsyncRouteHandler(Protocol):
+    pattern: str | Pattern[str]
+
+    def __call__(self, route: AsyncRoute) -> Awaitable[None]: ...
+
+
 class SyncPage(Protocol):
     @property
     def context(self) -> object: ...
@@ -40,7 +53,7 @@ class SyncPage(Protocol):
     @property
     def main_frame(self) -> object: ...
 
-    def route(self, url: str, handler: Callable[[SyncRoute], None]) -> object: ...
+    def route(self, url: str | Pattern[str], handler: Callable[[SyncRoute], None]) -> object: ...
 
 
 class AsyncPage(Protocol):
@@ -50,4 +63,4 @@ class AsyncPage(Protocol):
     @property
     def main_frame(self) -> object: ...
 
-    def route(self, url: str, handler: Callable[[AsyncRoute], Awaitable[None]]) -> Awaitable[object]: ...
+    def route(self, url: str | Pattern[str], handler: Callable[[AsyncRoute], Awaitable[None]]) -> Awaitable[object]: ...

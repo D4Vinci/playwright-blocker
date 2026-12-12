@@ -115,7 +115,7 @@ def test_sync_browser_blocking_and_removal(backend: str, site: tuple[str, list[s
             other_page.goto(f"{url}/removed.html", wait_until="networkidle")
             check_removed(received, other_page.locator("body").get_attribute("data-loaded"))
             other_page.close()
-            page.unroute("**/*", handler)
+            page.unroute(handler.pattern, handler)
             received.clear()
             page.goto(f"{url}/removed.html", wait_until="networkidle")
             check_removed(received, page.locator("body").get_attribute("data-loaded"))
@@ -147,7 +147,7 @@ async def test_async_browser_blocking_and_removal(backend: str, site: tuple[str,
             await other_page.goto(f"{url}/removed.html", wait_until="networkidle")
             check_removed(received, await other_page.locator("body").get_attribute("data-loaded"))
             await other_page.close()
-            await page.unroute("**/*", handler)
+            await page.unroute(handler.pattern, handler)
             received.clear()
             await page.goto(f"{url}/removed.html", wait_until="networkidle")
             check_removed(received, await page.locator("body").get_attribute("data-loaded"))
@@ -226,7 +226,7 @@ def test_sync_private_ip_blocking_and_removal(backend: str, private_listener: tu
             with pytest.raises(socket.timeout):
                 with listener.accept()[0]:
                     pass
-            page.unroute("**/*", handler)
+            page.unroute(handler.pattern, handler)
             context.route("**/*", partial(fulfill_page, body="Removed"))
             page.goto(url, timeout=5000)
             assert page.locator("body").inner_text() == "Removed"
@@ -251,7 +251,7 @@ async def test_async_private_ip_blocking_and_removal(backend: str, private_liste
             with pytest.raises(socket.timeout):
                 with listener.accept()[0]:
                     pass
-            await page.unroute("**/*", handler)
+            await page.unroute(handler.pattern, handler)
             await context.route("**/*", partial(fulfill_page, body="Removed"))
             await page.goto(url, timeout=5000)
             assert await page.locator("body").inner_text() == "Removed"

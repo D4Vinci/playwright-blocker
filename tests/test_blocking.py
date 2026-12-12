@@ -1,7 +1,7 @@
 import socket
-from collections.abc import Callable
 from inspect import iscoroutinefunction
 from logging import DEBUG
+from re import Pattern
 from threading import get_ident
 from typing import Any
 from unittest.mock import AsyncMock, Mock, PropertyMock
@@ -11,6 +11,9 @@ import pytest
 from playwright_blocker import inject, inject_async, validate_url
 from playwright_blocker._blocking import EXTRA_RESOURCES
 from playwright_blocker._domains import AD_DOMAINS
+from playwright_blocker._types import AsyncRouteHandler, SyncRouteHandler
+
+RouteHandler = SyncRouteHandler | AsyncRouteHandler
 
 
 @pytest.fixture(params=[False, True], ids=["sync", "async"])
@@ -18,9 +21,9 @@ def async_mode(request: pytest.FixtureRequest) -> bool:
     return bool(request.param)
 
 
-async def install(async_mode: bool, **options: Any) -> tuple[Mock, Callable[..., Any]]:
+async def install(async_mode: bool, **options: Any) -> tuple[Mock, RouteHandler]:
     target = Mock(context=Mock())
-    handler: Callable[..., Any]
+    handler: RouteHandler
     if async_mode:
         target.route = AsyncMock()
         handler = await inject_async(target, **options)
@@ -32,7 +35,7 @@ async def install(async_mode: bool, **options: Any) -> tuple[Mock, Callable[...,
 
 async def dispatch(
     async_mode: bool,
-    handler: Callable[..., Any],
+    handler: RouteHandler,
     url: str,
     resource_type: str = "document",
     navigation: bool = False,
@@ -46,7 +49,9 @@ async def dispatch(
     if async_mode:
         route.abort = AsyncMock()
         route.fallback = AsyncMock()
-        await handler(route)
+        result = handler(route)
+        assert result is not None
+        await result
     else:
         handler(route)
     return route
@@ -85,9 +90,11 @@ def check_action(route: Mock, async_mode: bool, blocked: bool) -> None:
 )
 async def test_domain_boundaries(async_mode: bool, url: str, blocked: bool) -> None:
     target, handler = await install(async_mode, block_ads=False, blocked_domains={"ads.test"})
-    target.route.assert_called_once_with("**/*", handler)
+    assert isinstance(handler.pattern, Pattern)
+    assert bool(handler.pattern.search(url)) is blocked
+    target.route.assert_called_once_with(handler.pattern, handler)
     if async_mode:
-        target.route.assert_awaited_once_with("**/*", handler)
+        target.route.assert_awaited_once_with(handler.pattern, handler)
     check_action(await dispatch(async_mode, handler, url), async_mode, blocked)
 
 
@@ -144,7 +151,9 @@ async def test_unavailable_frame_keeps_ad_domain_blocked(async_mode: bool) -> No
     type(request).frame = PropertyMock(side_effect=RuntimeError("Frame unavailable"))
     route = Mock(request=request, abort=AsyncMock() if async_mode else Mock())
     if async_mode:
-        await handler(route)
+        result = handler(route)
+        assert result is not None
+        await result
     else:
         handler(route)
     check_action(route, async_mode, True)
@@ -303,10 +312,11 @@ async def test_rejected_requests_skip_ip_validation(
 @pytest.mark.asyncio
 async def test_private_ip_option_installs_a_route(async_mode: bool) -> None:
     target, handler = await install(async_mode, block_ads=False, block_private_ips=True)
-    target.route.assert_called_once_with("**/*", handler)
+    assert isinstance(handler.pattern, Pattern)
+    target.route.assert_called_once_with(handler.pattern, handler)
     assert target.route.call_args.args[1] is handler
     if async_mode:
-        target.route.assert_awaited_once_with("**/*", handler)
+        target.route.assert_awaited_once_with(handler.pattern, handler)
     check_action(await dispatch(async_mode, handler, "https://1.1.1.1/"), async_mode, False)
     target.unroute.assert_not_called()
     target.unroute_all.assert_not_called()
@@ -431,3 +441,46 @@ def test_bundled_data() -> None:
         "csp_report",
         "stylesheet",
     }
+
+
+@pytest.mark.asyncio
+async def test_disable_resources_uses_wildcard_pattern(async_mode: bool) -> None:
+    target, handler = await install(async_mode, block_ads=False, disable_resources=True)
+    assert handler.pattern == "**/*"
+    target.route.assert_called_once_with("**/*", handler)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "matched"),
+    [
+        ("http://127.0.0.1/", True),
+        ("http://127.1/", True),
+        ("http://2130706433/", True),
+        ("http://0x7f000001/", True),
+        ("http://0177.0.0.1/", True),
+        ("http://127.0.0.1./", True),
+        ("http://[::1]/", True),
+        ("http://[fe80::1%25en0]/", True),
+        ("http://%31%32%37.0.0.1/", True),
+        ("http://１２７.０.０.１/", True),
+        ("http://127。0。0。1/", True),
+        ("http://127.0.0.1\\@safe.test/", True),
+        ("http://[bad-host/?token=secret", True),
+        ("http://user:pass@127.0.0.1/", True),
+        (f"http://{'a' * 64}.test/", True),
+        ("http://a..b/", True),
+        ("http://.bad/", True),
+        ("https://safe.test/", False),
+        ("https://cdn.example.com:8443/app.js?next=http%3A%2F%2F127.0.0.1", False),
+        ("https://127.0.0.1.test/", False),
+        ("https://xn--bcher-kva.test/", False),
+        ("https://safe.test/café?q=1", False),
+        ("data:text/plain,127.0.0.1", False),
+        ("about:blank", False),
+    ],
+)
+async def test_private_ip_route_pattern_filtering(async_mode: bool, url: str, matched: bool) -> None:
+    _, handler = await install(async_mode, block_ads=False, block_private_ips=True)
+    assert isinstance(handler.pattern, Pattern)
+    assert bool(handler.pattern.search(url)) is matched

@@ -76,6 +76,8 @@ handler = inject(
 )
 ```
 
+To remove the installed route later, call `page.unroute(handler.pattern, handler)` (or `await page.unroute(handler.pattern, handler)` in async code).
+
 Use lowercase hostnames without a scheme, path or port. Domain rules include subdomains.
 
 Bundled ad domains are allowed for main-page navigation. Explicit `blocked_domains` apply to all requests.

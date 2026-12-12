@@ -28,7 +28,7 @@ async def install(async_mode: bool, **options: Any) -> Callable[..., Any]:
         handler = await inject_async(target, block_ads=False, blocked_domains={"ads.test"}, **options)
     else:
         handler = inject(target, block_ads=False, blocked_domains={"ads.test"}, **options)
-    target.route.assert_called_once_with("**/*", handler)
+    target.route.assert_called_once_with(handler.pattern, handler)
     return handler
 
 
